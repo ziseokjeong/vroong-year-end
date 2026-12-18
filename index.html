@@ -70,6 +70,8 @@
   }
   .team small { font-size: 44px; font-weight: 800; margin-left: 2px; }
   .hint { color: var(--muted); font-size: 14px; margin-top: 18px; line-height: 1.5; }
+  .attend { min-height: 20px; margin-top: 16px; font-size: 14px; font-weight: 600; color: var(--muted); }
+  .attend.ok { color: var(--accent); }
   @keyframes pop { from { transform: scale(.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 
   /* 동명이인 선택 */
@@ -113,6 +115,7 @@
     <p class="dept" id="r-dept"></p>
     <p class="team-label">오늘 자리는</p>
     <p class="team"><span id="r-team"></span><small>조</small></p>
+    <p id="r-attend" class="attend"></p>
     <p class="hint">행사장 테이블의 조 번호를 확인하고 착석해 주세요.</p>
     <button class="btn ghost" type="button" data-reset>처음으로</button>
   </section>
@@ -288,6 +291,11 @@ const ROSTER = [
   [15, "Mobile/PC팀", "김동언"],
 ];
 
+/* ============================ 출석 기록 ============================
+   구글 시트 Apps Script 웹 앱 주소. 같은 사람이 다시 찍으면 처음 시각만 남음(시트 쪽에서 처리).
+   ==================================================================== */
+const ATTEND_URL = "https://script.google.com/macros/s/AKfycbz8_iR4kwXhHl-KYixntOd_b82-mXL2_rNgnbdUwwqFKNQxl0Z5QCQwV9v2uJLBpKSO/exec";
+
 /* ============================ 로직 ============================ */
 const people = ROSTER.map(([team, dept, raw]) => ({
   team, dept, raw,
@@ -314,6 +322,33 @@ function showResult(p) {
   $("r-dept").textContent = p.dept;
   $("r-team").textContent = p.team;
   show("step-result");
+  recordAttendance(p);
+}
+
+// 출석 기록: 실패해도 조 안내는 그대로 보이고, 한 번 더 재시도
+async function recordAttendance(p, retry = 1) {
+  const el = $("r-attend");
+  el.className = "attend";
+  el.textContent = "출석 기록 중…";
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    const res = await fetch(ATTEND_URL, {
+      method: "POST",
+      body: JSON.stringify({ name: p.name, dept: p.dept, team: p.team }), // text/plain → 사전요청 없음
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "fail");
+    const hhmm = String(data.time || "").slice(11, 16);
+    el.className = "attend ok";
+    el.textContent = data.duplicate ? `✓ 이미 출석했어요 (${hhmm})` : "✓ 출석이 기록됐어요";
+  } catch (e) {
+    if (retry > 0) return recordAttendance(p, retry - 1);
+    el.className = "attend";
+    el.textContent = "출석 기록이 안 됐어요. 입구 스태프에게 이름을 알려주세요.";
+  }
 }
 
 $("form").addEventListener("submit", (e) => {
@@ -350,6 +385,7 @@ document.querySelectorAll("[data-reset]").forEach(btn =>
   btn.addEventListener("click", () => {
     $("name").value = "";
     $("msg").textContent = "";
+    $("r-attend").textContent = "";
     show("step-input");
     $("name").focus();
   })
