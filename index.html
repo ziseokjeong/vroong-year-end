@@ -83,6 +83,13 @@
   }
   .choice:active, .choice:hover { border-color: var(--accent); }
   .choice span { color: var(--muted); font-size: 14px; margin-left: 6px; }
+  .choice b { float: right; color: var(--accent); font-weight: 700; }
+
+  /* 이 기기로 출석한 분 */
+  .mine { margin-bottom: 22px; }
+  .mine .choices { margin-top: 10px; }
+  .mine-title, .form-title { font-size: 14px; color: var(--muted); }
+  .full { margin-top: 4px; font-size: 14px; color: var(--muted); line-height: 1.6; text-align: center; }
 </style>
 </head>
 <body class="notranslate">
@@ -93,8 +100,13 @@
 
   <!-- 1. 이름 입력 -->
   <section id="step-input" class="card">
+    <div id="mine" class="mine hidden">
+      <p class="mine-title">이 기기로 출석한 분 · 눌러서 자리 다시 보기</p>
+      <div id="mine-list" class="choices"></div>
+    </div>
+    <p id="full" class="full hidden">이 기기로는 2명까지 출석할 수 있어요.<br>추가 출석은 입구 스태프에게 문의해 주세요.</p>
     <form id="form" autocomplete="off">
-      <label for="name">이름</label>
+      <label for="name" id="name-label">이름</label>
       <input id="name" name="name" type="text" inputmode="text" placeholder="예) 홍길동" enterkeyhint="done" />
       <button class="btn" type="submit">확인</button>
       <p id="msg" class="msg" role="alert"></p>
@@ -317,19 +329,88 @@ function find(input) {
   return people.filter(p => p.name === q);
 }
 
-function showResult(p) {
-  $("r-name").textContent = p.name;
-  $("r-dept").textContent = p.dept;
-  $("r-team").textContent = p.team;
-  show("step-result");
+/* ============================ 기기당 출석 제한 ============================
+   한 휴대폰(브라우저)으로 최대 MAX_PER_DEVICE명까지 출석 가능.
+   이미 출석한 사람은 횟수 차감 없이 결과만 다시 보여줌.
+   ======================================================================== */
+const MAX_PER_DEVICE = 2;
+const STORE_KEY = "vroong-yearend-2026-checkins";
+const pending = new Set(); // 기록 요청 중인 사람(raw)
+
+function loadDevice() {
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(STORE_KEY) || "[]"); } catch (e) {}
+  try {
+    const m = document.cookie.match(new RegExp(STORE_KEY + "=([^;]+)"));
+    if (m) JSON.parse(decodeURIComponent(m[1])).forEach(x => { if (!list.some(y => y.raw === x.raw)) list.push(x); });
+  } catch (e) {}
+  return list.filter(x => people.some(p => p.raw === x.raw));
+}
+function saveDevice(list) {
+  const v = JSON.stringify(list);
+  try { localStorage.setItem(STORE_KEY, v); } catch (e) {}
+  try { document.cookie = `${STORE_KEY}=${encodeURIComponent(v)}; max-age=${60 * 60 * 24 * 14}; path=/; SameSite=Lax`; } catch (e) {}
+}
+const personOf = (raw) => people.find(p => p.raw === raw);
+const usedCount = () => new Set([...loadDevice().map(x => x.raw), ...pending]).size;
+
+// 사람이 정해졌을 때: 이미 이 기기로 출석한 사람이면 결과만, 아니면 남은 횟수 확인 후 기록
+function choose(p) {
+  const saved = loadDevice().find(x => x.raw === p.raw);
+  if (saved) { showSaved(p, saved.time); return; }
+  if (pending.has(p.raw)) { showResult(p); return; }
+  if (usedCount() >= MAX_PER_DEVICE) {
+    renderHome();
+    $("msg").textContent = "";
+    return;
+  }
+  showResult(p);
   recordAttendance(p);
 }
 
-// 출석 기록: 실패해도 조 안내는 그대로 보이고, 한 번 더 재시도
+function fillResult(p) {
+  $("r-name").textContent = p.name;
+  $("r-dept").textContent = p.dept;
+  $("r-team").textContent = p.team;
+}
+function showResult(p) { fillResult(p); show("step-result"); }
+function showSaved(p, time) {
+  fillResult(p);
+  const el = $("r-attend");
+  el.className = "attend ok";
+  el.textContent = `✓ 출석 완료${time ? ` (${String(time).slice(11, 16)})` : ""}`;
+  show("step-result");
+}
+
+// 첫 화면: 이 기기의 출석 현황에 맞춰 구성
+function renderHome() {
+  const list = loadDevice();
+  const box = $("mine-list");
+  box.innerHTML = "";
+  list.forEach(x => {
+    const p = personOf(x.raw);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "choice";
+    b.innerHTML = `${p.name}<span>${p.dept}</span><b>${p.team}조</b>`;
+    b.addEventListener("click", () => showSaved(p, x.time));
+    box.appendChild(b);
+  });
+  $("mine").classList.toggle("hidden", list.length === 0);
+  const full = usedCount() >= MAX_PER_DEVICE;
+  $("full").classList.toggle("hidden", !full);
+  $("form").classList.toggle("hidden", full);
+  const left = MAX_PER_DEVICE - usedCount();
+  $("name-label").textContent = list.length ? `다른 분 출석하기 (${left}명 더 가능)` : "이름";
+  show("step-input");
+}
+
+// 출석 기록: 실패해도 조 안내는 그대로 보이고, 한 번 더 재시도. 성공해야 이 기기 횟수에 반영
 async function recordAttendance(p, retry = 1) {
   const el = $("r-attend");
   el.className = "attend";
   el.textContent = "출석 기록 중…";
+  pending.add(p.raw);
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 12000);
@@ -341,11 +422,17 @@ async function recordAttendance(p, retry = 1) {
     clearTimeout(timer);
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "fail");
-    const hhmm = String(data.time || "").slice(11, 16);
-    el.className = "attend ok";
-    el.textContent = data.duplicate ? `✓ 이미 출석했어요 (${hhmm})` : "✓ 출석이 기록됐어요";
+    const list = loadDevice();
+    if (!list.some(x => x.raw === p.raw)) { list.push({ raw: p.raw, time: data.time || "" }); saveDevice(list); }
+    pending.delete(p.raw);
+    if ($("r-name").textContent === p.name && $("r-dept").textContent === p.dept) {
+      const hhmm = String(data.time || "").slice(11, 16);
+      el.className = "attend ok";
+      el.textContent = data.duplicate ? `✓ 이미 출석했어요 (${hhmm})` : "✓ 출석이 기록됐어요";
+    }
   } catch (e) {
     if (retry > 0) return recordAttendance(p, retry - 1);
+    pending.delete(p.raw);
     el.className = "attend";
     el.textContent = "출석 기록이 안 됐어요. 입구 스태프에게 이름을 알려주세요.";
   }
@@ -364,7 +451,8 @@ $("form").addEventListener("submit", (e) => {
     msg.textContent = "명단에서 찾을 수 없어요. 이름을 다시 확인하거나 입구 스태프에게 문의해 주세요.";
     return;
   }
-  if (hits.length === 1) { $("name").blur(); showResult(hits[0]); return; }
+  $("name").blur();
+  if (hits.length === 1) { choose(hits[0]); return; }
 
   // 동명이인 → 소속 선택
   const box = $("choices");
@@ -374,10 +462,9 @@ $("form").addEventListener("submit", (e) => {
     b.type = "button";
     b.className = "choice";
     b.innerHTML = `${p.name}<span>${p.dept}</span>`;
-    b.addEventListener("click", () => showResult(p));
+    b.addEventListener("click", () => choose(p));
     box.appendChild(b);
   });
-  $("name").blur();
   show("step-choose");
 });
 
@@ -386,10 +473,16 @@ document.querySelectorAll("[data-reset]").forEach(btn =>
     $("name").value = "";
     $("msg").textContent = "";
     $("r-attend").textContent = "";
-    show("step-input");
-    $("name").focus();
+    renderHome();
   })
 );
+
+// 처음 열었을 때: 이 기기로 1명만 출석했으면 그 사람 결과를 바로, 2명이면 선택 목록을
+(function init() {
+  const list = loadDevice();
+  if (list.length === 1) { const x = list[0]; showSaved(personOf(x.raw), x.time); }
+  else renderHome();
+})();
 </script>
 </body>
 </html>
